@@ -1,4 +1,4 @@
-# Finanças
+# inFinance
 
 Aplicativo de controle financeiro pessoal feito em **Flutter** para Android e iOS: gastos e receitas,
 contas e cartões de crédito, parcelas, metas de economia e análises, com tema claro e escuro.
@@ -11,6 +11,8 @@ contas e cartões de crédito, parcelas, metas de economia e análises, com tema
   <img src="docs/media/ajustes-tema.gif" width="240" alt="Configurações e tema escuro">
 </p>
 
+**Documento de modelagem:** [docs/Modelagem_inFinance.pdf](docs/Modelagem_inFinance.pdf)
+
 ## Funcionalidades
 
 - **Início** – saldo total disponível, receitas e despesas do mês, gastos por categoria em gráfico de rosca,
@@ -21,6 +23,7 @@ contas e cartões de crédito, parcelas, metas de economia e análises, com tema
   e **recorrente** (mensal, até 120 meses).
 - **Transações** – busca por texto e por `valor:>100`, filtro por mês, conta e cartão. Segure um lançamento para
   **editar, duplicar ou excluir** (em parcelas e recorrências você escolhe se vale só para a atual ou para as próximas).
+- **Importar extrato bancário** – lê o extrato e cria os lançamentos.
 - **Análises**, em quatro abas:
   - **Resumo** – receitas × despesas dos últimos 3 ou 6 meses, taxa de economia e gastos totais por conta e cartão.
   - **Metas** – metas de economia com prazo e progresso. O dinheiro entra e sai pela categoria _Metas_ ao adicionar um lançamento.
@@ -83,7 +86,7 @@ git clone https://github.com/Pratesarthur/controlador-de-gastos.git
 cd controlador-de-gastos
 ```
 
-> O código do app está na branch `feature/flutter-app`. Se ela não for a padrão, use `git checkout feature/flutter-app`.
+O código final está na branch `main`, que já vem selecionada.
 
 ### 3. Instalar as dependências
 
