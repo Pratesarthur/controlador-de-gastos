@@ -39,6 +39,7 @@ Refer�ncia Visual/
 /gradle.properties
 .flutter-plugins-dependencies
 
-# Firebase (local config, do not commit; see *.example files)
+# Old Firebase settings (no longer used, never commit)
 lib/firebase_options.dart
 android/app/google-services.json
+android/app/aquivos-para-compilar.zip

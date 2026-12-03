@@ -1,22 +1,22 @@
-import 'dart:async';
 import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
 
+import 'card_brand.dart';
 import 'categories.dart';
-import 'cloud.dart';
+import 'data/app_database.dart';
+import 'data/auth_service.dart';
+import 'data/repositories.dart';
 import 'theme.dart';
 
 export 'categories.dart';
 
 /// App state. Screens listen to it with ListenableBuilder.
 ///
-/// The lists below are an in-memory copy of the signed-in user's Firestore data:
-/// every change is applied here first (so the UI updates instantly) and written to
-/// Firestore; Firestore listeners then keep the copy in sync (other devices, reconnects).
+/// The lists below are an in-memory copy of the signed-in user's rows in the SQLite database:
+/// every change is applied here first (so the UI updates instantly) and then saved there.
 
 /// A bank account (money available).
 class Account {
@@ -30,7 +30,9 @@ class CardAcct {
   final String id, name;
   final int closingDay; // 1..28
   final double limit;
-  CardAcct(this.id, this.name, this.closingDay, this.limit);
+  final String brand, last4, expiry; // empty on cards made before these fields existed
+  CardAcct(this.id, this.name, this.closingDay, this.limit, {this.brand = '', this.last4 = '', this.expiry = ''});
+  CardBrand get cardBrand => CardBrand.byName(brand);
 }
 
 class Cycle {
@@ -140,7 +142,7 @@ class Goal {
   bool get done => saved >= target;
 }
 
-/// Icons a goal can use (stored in Firestore by position, so only append to this list).
+/// Icons a goal can use (stored in the database by position, so only append to this list).
 const goalIcons = <IconData>[
   Icons.flag_rounded,
   Icons.shield_outlined,
@@ -154,7 +156,7 @@ const goalIcons = <IconData>[
   Icons.savings_outlined,
 ];
 
-/// The signed-in user's profile (saved in users/{uid}).
+/// The signed-in user's profile (saved in the users table).
 class Profile {
   String name = 'Usuário';
   String email = '';
@@ -231,8 +233,8 @@ class Store extends ChangeNotifier {
       Account('poup', 'Poupança', 5200),
     ]);
     cards.addAll([
-      CardAcct('card1', 'Cartão Platinum', closing, 8000),
-      CardAcct('card2', 'Cartão Virtual', 20, 2500),
+      CardAcct('card1', 'Cartão Platinum', closing, 8000, brand: 'mastercard', last4: '4821', expiry: '08/29'),
+      CardAcct('card2', 'Cartão Virtual', 20, 2500, brand: 'visa', last4: '1907', expiry: '03/30'),
     ]);
     favAccountId = 'cc';
     favCardId = 'card1';
@@ -445,14 +447,18 @@ class Store extends ChangeNotifier {
 
   final Profile profile = Profile();
 
-  // ------------------------------------------------------------ session (Firebase)
+  // ------------------------------------------------------------ session and database
 
-  // Getters (not fields) so the Store can exist without Firebase, e.g. in tests.
-  FirebaseAuth get _auth => FirebaseAuth.instance;
-  FirebaseFirestore get _db => FirebaseFirestore.instance;
+  static const _accountRepo = AccountRepository();
+  static const _cardRepo = CardRepository();
+  static const _goalRepo = GoalRepository();
+  static const _txnRepo = TxnRepository();
 
-  /// Local-only mode: demo data, no login, nothing saved. Used by the automated tests,
-  /// which run without Firebase.
+  // Null until start(), and always null in the tests that use startOffline().
+  AppDatabase? _database;
+  AuthService? _auth;
+
+  /// Demo data, no login, nothing saved. Used by the automated tests of the screens.
   bool offline = false;
 
   @visibleForTesting
@@ -463,101 +469,98 @@ class Store extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// The signed-in Firebase user (null = show the login screen).
-  User? user;
+  /// The signed-in user (null = show the login screen).
+  AppUser? user;
 
-  /// False until Firebase tells us whether someone is already signed in.
+  /// False until the database tells us whether someone is already signed in.
   bool authKnown = false;
 
-  /// True while the user's data is being downloaded for the first time.
+  /// True while the user's data is being read.
   bool loading = false;
 
-  /// Set when the data could not be loaded (e.g. blocked by the security rules).
+  /// Set when the database could not be opened or read.
   String? loadError;
 
-  final _subs = <StreamSubscription<dynamic>>[];
-  final _ready = <String>{};
-  ({String name, bool demo})? _pendingSignUp;
-  bool _creatingProfile = false;
-
-  /// Unique id: never repeats, even across two phones using the same account.
+  /// Unique id: never repeats.
   int _newId() => _nextId = max(_nextId + 1, DateTime.now().microsecondsSinceEpoch);
 
-  DocumentReference<Json> get _userDoc => _db.collection('users').doc(user!.uid);
-  CollectionReference<Json> _col(String name) => _userDoc.collection(name);
-
-  /// Writes several changes at once (all succeed or none do). The UI doesn't wait:
-  /// Firestore saves locally right away and syncs with the server in the background.
-  void _commit(void Function(WriteBatch b) fill) {
-    if (user == null) return;
-    final b = _db.batch();
-    fill(b);
-    b.commit().catchError((Object e) => debugPrint('Firestore write failed: $e'));
-  }
-
-  /// Called once from main(), after Firebase.initializeApp().
-  void start() {
-    _auth.setLanguageCode('pt'); // Firebase's e-mails (confirmation, reset) go out in Portuguese
-    _auth.authStateChanges().listen(_onAuth);
-  }
-
-  /// Signed in, but the e-mail was not confirmed yet: show the "confirm your e-mail" screen.
-  bool get needsVerification => user != null && !user!.emailVerified;
-
-  void _onAuth(User? u) {
-    for (final s in _subs) {
-      s.cancel();
+  /// Saves several changes at once (all succeed or none do). The UI doesn't wait; if saving
+  /// fails, the lists are read again so the screen never shows something that was not saved.
+  /// Returns whether it was saved.
+  Future<bool> _commit(Future<void> Function(DatabaseExecutor db, int userId) write) async {
+    final database = _database, u = user;
+    if (database == null || u == null) return offline;
+    final task = database.db.transaction((tx) => write(tx, u.id));
+    _lastWrite = task.then((_) {}, onError: (_) {});
+    try {
+      await task;
+      return true;
+    } catch (e) {
+      debugPrint('SQLite write failed: $e');
+      if (user?.id == u.id) await _load(u);
+      return false;
     }
-    _subs.clear();
-    _ready.clear();
+  }
+
+  Future<void> _lastWrite = Future.value();
+
+  /// Completes when the changes made so far are in the database.
+  @visibleForTesting
+  Future<void> get saved => _lastWrite;
+
+  /// Called once from main(): opens the database and continues the last session.
+  Future<void> start({Future<AppDatabase> Function() open = AppDatabase.open}) async {
+    try {
+      final database = _database = await open();
+      final auth = _auth = AuthService(database.db);
+      final u = await auth.currentUser();
+      authKnown = true;
+      if (u == null) return notifyListeners();
+      await _load(u);
+    } catch (e) {
+      authKnown = true;
+      _onLoadError(e);
+    }
+  }
+
+  /// Reads everything the user has. The login screen goes away when this is done.
+  Future<void> _load(AppUser u) async {
     _clearLocal();
-    authKnown = true;
     user = u;
+    loading = true;
     loadError = null;
-    // Data is only downloaded once the e-mail is confirmed (the security rules demand it too).
-    loading = u != null && u.emailVerified;
-    if (u == null) _pendingSignUp = null;
     notifyListeners();
-    if (u == null || !u.emailVerified) return;
-
-    _subs.add(_userDoc.snapshots().listen((d) {
-      final m = d.data();
-      if (m == null) return _createProfile(); // brand-new account: no document yet
-      profile.name = m['name'] as String? ?? profile.name;
-      profile.email = u.email ?? '';
-      profile.photo = (m['photo'] as Blob?)?.bytes;
-      favAccountId = m['favAccountId'] as String? ?? favAccountId;
-      favCardId = m['favCardId'] as String? ?? favCardId;
-      _loaded('user');
-    }, onError: _onLoadError));
-
-    void listen<E>(String name, Query<Json> q, List<E> into, E Function(DocumentSnapshot<Json>) parse) {
-      _subs.add(q.snapshots().listen((snap) {
-        into
-          ..clear()
-          ..addAll(snap.docs.map(parse));
-        _loaded(name);
-      }, onError: _onLoadError));
+    try {
+      final db = _database!.db;
+      final rows = await db.query('users', where: 'id = ?', whereArgs: [u.id]);
+      final fresh = AppUser.fromRow(rows.single);
+      final loadedAccounts = await _accountRepo.findAll(db, u.id);
+      final loadedCards = await _cardRepo.findAll(db, u.id);
+      final loadedGoals = await _goalRepo.findAll(db, u.id);
+      final loadedTxns = await _txnRepo.findAll(db, u.id);
+      if (user?.id != u.id) return; // signed out meanwhile
+      _clearLocal();
+      user = fresh;
+      profile
+        ..name = fresh.name
+        ..email = fresh.email
+        ..photo = fresh.photo;
+      favAccountId = fresh.favAccountId;
+      favCardId = fresh.favCardId;
+      accounts.addAll(loadedAccounts);
+      cards.addAll(loadedCards);
+      goals.addAll(loadedGoals);
+      _items.addAll(loadedTxns);
+      loading = false;
+      notifyListeners();
+    } catch (e) {
+      _onLoadError(e);
     }
-
-    listen('transactions', _col('transactions'), _items, txnFromDoc);
-    listen('accounts', _col('accounts').orderBy('order'), accounts, accountFromDoc);
-    listen('cards', _col('cards').orderBy('order'), cards, cardFromDoc);
-    listen('goals', _col('goals').orderBy('order'), goals, goalFromDoc);
-  }
-
-  void _loaded(String part) {
-    _ready.add(part);
-    if (_ready.length == 5) loading = false;
-    if (month.isAfter(lastMonth)) month = lastMonth;
-    notifyListeners();
   }
 
   void _onLoadError(Object e) {
-    debugPrint('Firestore read failed: $e');
-    loadError = e is FirebaseException && e.code == 'permission-denied'
-        ? 'Acesso negado pelo banco de dados. Verifique as regras de segurança do Firestore.'
-        : 'Não foi possível carregar seus dados.\n$e';
+    debugPrint('SQLite failed: $e');
+    loadError = 'Não foi possível carregar seus dados.\n$e';
     loading = false;
     notifyListeners();
   }
@@ -575,111 +578,62 @@ class Store extends ChangeNotifier {
     month = DateTime(DateTime.now().year, DateTime.now().month);
   }
 
-  /// First sign-in of a new account: writes the profile, a starter account and (optionally) demo data.
-  void _createProfile() {
-    if (_creatingProfile) return;
-    _creatingProfile = true;
-    final u = user!;
-    final pending = _pendingSignUp;
-    _pendingSignUp = null;
-    final name = pending?.name ?? u.displayName ?? (u.email ?? 'Usuário').split('@').first;
-
-    if (pending?.demo ?? false) {
+  /// First data of a new account: a starter account or, if asked, the demo data.
+  Future<void> _createStarterData(DatabaseExecutor db, int userId, bool demo) async {
+    if (demo) {
       _seedDemo();
     } else {
       accounts.add(Account('cc', 'Conta Corrente', 0));
       favAccountId = 'cc';
     }
-    final b = _db.batch();
-    b.set(_userDoc, {
-      'name': name,
-      'email': u.email,
-      'favAccountId': favAccountId,
-      'favCardId': favCardId,
-      'createdAt': FieldValue.serverTimestamp(),
-    });
-    for (final (k, a) in accounts.indexed) {
-      b.set(_col('accounts').doc(a.id), accountToMap(a, k));
-    }
-    for (final (k, c) in cards.indexed) {
-      b.set(_col('cards').doc(c.id), cardToMap(c, k));
-    }
-    for (final (k, g) in goals.indexed) {
-      b.set(_col('goals').doc(g.id), goalToMap(g, k));
-    }
-    for (final t in _items) {
-      b.set(_col('transactions').doc('${t.id}'), txnToMap(t));
-    }
-    b.commit().catchError(_onLoadError).whenComplete(() => _creatingProfile = false);
+    await _accountRepo.saveAll(db, userId, accounts);
+    await _cardRepo.saveAll(db, userId, cards);
+    await _goalRepo.saveAll(db, userId, goals);
+    await _txnRepo.saveAll(db, userId, _items);
+    await _updateUser(db, userId, {'fav_account_id': favAccountId, 'fav_card_id': favCardId});
   }
+
+  Future<void> _updateUser(DatabaseExecutor db, int userId, Map<String, Object?> changes) =>
+      db.update('users', changes, where: 'id = ?', whereArgs: [userId]);
 
   /// Returns an error message in Portuguese, or null on success.
   Future<String?> signIn(String email, String pass) =>
-      _authCall(() => _auth.signInWithEmailAndPassword(email: email.trim(), password: pass));
+      _authCall((auth) async => _load(await auth.signIn(email, pass)));
 
-  /// Creates the account and e-mails a confirmation link. Nothing is saved in Firestore until
-  /// the link is opened, so nobody can set up an account on someone else's e-mail.
-  Future<String?> signUp(String name, String email, String pass, {bool demo = false}) async {
-    _pendingSignUp = (name: name.trim(), demo: demo);
-    final err = await _authCall(() async {
-      final cred = await _auth.createUserWithEmailAndPassword(email: email.trim(), password: pass);
-      await cred.user!.updateDisplayName(name.trim()); // kept by Firebase in case the app is closed
-      await cred.user!.sendEmailVerification();
-    });
-    if (err != null) _pendingSignUp = null;
-    return err;
+  /// Creates the account with its first data, all or nothing, and signs in.
+  Future<String?> signUp(String name, String email, String pass, {bool demo = false}) => _authCall((auth) async {
+    _clearLocal();
+    final u = await auth.signUp(name, email, pass, setup: (tx, id) => _createStarterData(tx, id, demo));
+    await _load(u);
+  });
+
+  Future<void> signOut() async {
+    await _auth?.signOut();
+    _clearLocal();
+    user = null;
+    loading = false;
+    loadError = null;
+    notifyListeners();
   }
 
-  Future<String?> resendVerification() => _authCall(() => _auth.currentUser!.sendEmailVerification());
-
-  /// Asks Firebase whether the link was opened. Returns true once the e-mail is confirmed.
-  Future<bool> checkVerified() async {
-    final u = _auth.currentUser;
-    if (u == null) return false;
-    try {
-      await u.reload();
-    } on FirebaseException {
-      return false;
-    }
-    final fresh = _auth.currentUser!;
-    if (!fresh.emailVerified) return false;
-    await fresh.getIdToken(true); // new token carries email_verified = true for the security rules
-    _onAuth(fresh);
-    return true;
-  }
-
-  Future<String?> resetPassword(String email) =>
-      _authCall(() => _auth.sendPasswordResetEmail(email: email.trim()));
-
-  Future<void> signOut() => _auth.signOut();
-
-  /// Firebase asks for the current password again before changing it.
+  /// The current password is asked again before changing it.
   Future<String?> changePassword(String current, String next) async {
-    final u = _auth.currentUser;
-    if (u == null || u.email == null) return 'Você não está conectado';
-    if (next.length < 6) return 'A nova senha precisa ter ao menos 6 caracteres';
-    return _authCall(() async {
-      await u.reauthenticateWithCredential(EmailAuthProvider.credential(email: u.email!, password: current));
-      await u.updatePassword(next);
-    });
+    final u = user;
+    if (u == null) return 'Você não está conectado';
+    return _authCall((auth) => auth.changePassword(u.id, current, next));
   }
 
-  Future<String?> _authCall(Future<void> Function() f) async {
+  Future<String?> _authCall(Future<void> Function(AuthService auth) f) async {
+    final auth = _auth;
+    if (auth == null) return 'O banco de dados não está disponível';
     try {
-      await f();
+      await f(auth);
       return null;
-    } on FirebaseAuthException catch (e) {
-      return switch (e.code) {
-        'invalid-email' => 'E-mail inválido',
-        'invalid-credential' || 'wrong-password' || 'user-not-found' => 'E-mail ou senha incorretos',
-        'email-already-in-use' => 'Já existe uma conta com este e-mail',
-        'weak-password' => 'Senha fraca: use ao menos 6 caracteres',
-        'user-disabled' => 'Esta conta foi desativada',
-        'too-many-requests' => 'Muitas tentativas. Aguarde um pouco e tente de novo',
-        'network-request-failed' => 'Sem conexão com a internet',
-        'requires-recent-login' => 'Entre novamente para alterar a senha',
-        _ => 'Erro: ${e.message ?? e.code}',
-      };
+    } on AuthException catch (e) {
+      return e.message;
+    } catch (e) {
+      debugPrint('Auth failed: $e');
+      return 'Algo deu errado. Tente de novo';
     }
   }
 
@@ -691,41 +645,64 @@ class Store extends ChangeNotifier {
 
   void _syncGoals() {
     for (final g in goals) {
-      var v = g.base;
-      for (final t in _items) {
-        if (t.subId != g.id) continue;
-        if (t.categoryId == 'metas') v += t.amount;
-        if (t.categoryId == 'metas_ret') v -= t.amount;
-      }
-      g.saved = max(0, v);
+      g.saved = max(0, _goalBalance(g, _items));
     }
   }
+
+  /// Base + deposits - withdrawals among [items]. Below zero = more was taken out than put in.
+  static double _goalBalance(Goal g, Iterable<Txn> items) {
+    var cents = (g.base * 100).round();
+    for (final t in items) {
+      if (t.subId != g.id) continue;
+      if (t.categoryId == 'metas') cents += (t.amount * 100).round();
+      if (t.categoryId == 'metas_ret') cents -= (t.amount * 100).round();
+    }
+    return cents / 100;
+  }
+
+  /// Undoes the change made since [before] if it took a goal below zero, and says why.
+  /// A goal that was already negative may still be improved, just not made worse.
+  String? _undoIfGoalNegative(List<Txn> before, {bool adding = false}) {
+    for (final g in goals) {
+      final was = _goalBalance(g, before), now = _goalBalance(g, _items);
+      if (now >= 0 || now >= was) continue;
+      _items
+        ..clear()
+        ..addAll(before);
+      return adding
+          ? 'Você só tem ${_reais(max(0, was))} na meta "${g.name}".'
+          : 'Isso deixaria a meta "${g.name}" negativa em ${_reais(-now)}.';
+    }
+    return null;
+  }
+
+  static String _reais(double v) => 'R\$ ${v.toStringAsFixed(2).replaceAll('.', ',')}';
 
   void addGoal(String name, double target, DateTime? due, IconData icon, double initial) {
     final id = _newId();
     final g = Goal('g$id', name, target, initial, icon, due: due);
     goals.add(g);
-    _commit((b) => b.set(_col('goals').doc(g.id), goalToMap(g, id)));
+    _commit((db, uid) => _goalRepo.saveAll(db, uid, [g]));
     notifyListeners();
   }
 
   void removeGoal(Goal g) {
     goals.removeWhere((e) => e.id == g.id);
-    _commit((b) => b.delete(_col('goals').doc(g.id)));
+    _commit((db, uid) => _goalRepo.deleteAll(db, uid, [g.id]));
     notifyListeners();
   }
 
   /// The e-mail is the login, so it is not edited here.
-  void updateProfile({String? name, Object? photo = _keep}) {
+  Future<bool> updateProfile({String? name, Object? photo = _keep}) {
     final changes = <String, Object?>{};
     if (name != null) changes['name'] = profile.name = name;
     if (!identical(photo, _keep)) {
       profile.photo = photo as Uint8List?;
-      // Small images (the picker shrinks them to 512 px) fit inside the document (1 MB limit).
-      changes['photo'] = profile.photo == null ? null : Blob(profile.photo!);
+      changes['photo'] = profile.photo;
     }
-    _commit((b) => b.update(_userDoc, changes));
+    final done = _commit((db, uid) => _updateUser(db, uid, changes));
     notifyListeners();
+    return done;
   }
 
 
@@ -788,38 +765,49 @@ class Store extends ChangeNotifier {
 
   void setFavoriteAccount(String id) {
     favAccountId = id;
-    _commit((b) => b.update(_userDoc, {'favAccountId': id}));
+    _commit((db, uid) => _updateUser(db, uid, {'fav_account_id': id}));
     notifyListeners();
   }
 
   void setFavoriteCard(String id) {
     favCardId = id;
-    _commit((b) => b.update(_userDoc, {'favCardId': id}));
+    _commit((db, uid) => _updateUser(db, uid, {'fav_card_id': id}));
     notifyListeners();
   }
 
-  void addAccount(String name, double initial) {
+  Future<bool> addAccount(String name, double initial) {
     final id = _newId();
     final a = Account('a$id', name, initial);
     accounts.add(a);
-    if (accounts.length == 1) favAccountId = a.id;
-    _commit((b) {
-      b.set(_col('accounts').doc(a.id), accountToMap(a, id));
-      if (accounts.length == 1) b.update(_userDoc, {'favAccountId': a.id});
+    final first = accounts.length == 1;
+    if (first) favAccountId = a.id;
+    final done = _commit((db, uid) async {
+      await _accountRepo.saveAll(db, uid, [a]);
+      if (first) await _updateUser(db, uid, {'fav_account_id': a.id});
     });
     notifyListeners();
+    return done;
   }
 
-  void addCard(String name, int closingDay, double limit) {
+  Future<bool> addCard(
+    String name,
+    int closingDay,
+    double limit, {
+    String brand = '',
+    String last4 = '',
+    String expiry = '',
+  }) {
     final id = _newId();
-    final c = CardAcct('c$id', name, closingDay.clamp(1, 28), limit);
+    final c = CardAcct('c$id', name, closingDay.clamp(1, 28), limit, brand: brand, last4: last4, expiry: expiry);
     cards.add(c);
-    if (cards.length == 1) favCardId = c.id;
-    _commit((b) {
-      b.set(_col('cards').doc(c.id), cardToMap(c, id));
-      if (cards.length == 1) b.update(_userDoc, {'favCardId': c.id});
+    final first = cards.length == 1;
+    if (first) favCardId = c.id;
+    final done = _commit((db, uid) async {
+      await _cardRepo.saveAll(db, uid, [c]);
+      if (first) await _updateUser(db, uid, {'fav_card_id': c.id});
     });
     notifyListeners();
+    return done;
   }
 
   // ------------------------------------------------------------ months
@@ -1108,13 +1096,10 @@ class Store extends ChangeNotifier {
     return created;
   }
 
-  void _saveTxns(Iterable<Txn> l) => _commit((b) {
-    for (final t in l) {
-      b.set(_col('transactions').doc('${t.id}'), txnToMap(t));
-    }
-  });
+  void _saveTxns(Iterable<Txn> l) => _commit((db, uid) => _txnRepo.saveAll(db, uid, l));
 
-  void add({
+  /// Returns why it was not added, or null when it was.
+  String? add({
     required String title,
     required String categoryId,
     String? subId,
@@ -1127,7 +1112,8 @@ class Store extends ChangeNotifier {
     bool amountIsTotal = true,
     bool recurring = false,
   }) {
-    _saveTxns(_create(
+    final before = [..._items];
+    final created = _create(
       title: title,
       categoryId: categoryId,
       subId: subId,
@@ -1139,13 +1125,18 @@ class Store extends ChangeNotifier {
       count: installments,
       amountIsTotal: amountIsTotal,
       recurring: recurring,
-    ));
+    );
+    final problem = _undoIfGoalNegative(before, adding: true);
+    if (problem != null) return problem;
+    _saveTxns(created);
     month = DateTime(DateTime.now().year, DateTime.now().month);
     notifyListeners();
+    return null;
   }
 
   /// Adds multiple transactions in one batch and jumps to the most recent imported month.
-  void addBatch(
+  /// All or nothing: returns why nothing was added, or null when everything was.
+  String? addBatch(
     List<({
       String title,
       String categoryId,
@@ -1157,7 +1148,8 @@ class Store extends ChangeNotifier {
       bool isCard,
     })> entries,
   ) {
-    if (entries.isEmpty) return;
+    if (entries.isEmpty) return null;
+    final before = [..._items];
     DateTime? latest;
     final created = <Txn>[];
     for (final e in entries) {
@@ -1173,15 +1165,15 @@ class Store extends ChangeNotifier {
       ));
       if (latest == null || e.date.isAfter(latest)) latest = e.date;
     }
-    // Save to Firestore; a batch takes at most 500 writes, so long statements go in chunks.
-    for (var i = 0; i < created.length; i += 450) {
-      _saveTxns(created.skip(i).take(450));
-    }
+    final problem = _undoIfGoalNegative(before, adding: true);
+    if (problem != null) return problem;
+    _saveTxns(created);
     if (latest != null) {
       final m = DateTime(latest.year, latest.month);
       month = m.isAfter(lastMonth) ? lastMonth : m;
     }
     notifyListeners();
+    return null;
   }
 
   /// True when an entry with the same day, amount and kind already exists in the store.
@@ -1214,9 +1206,11 @@ class Store extends ChangeNotifier {
 
   /// Replaces [updated] (matched by id). With [following], the same fields are applied to the next
   /// entries of its series too; the date moves them month by month.
-  void update(Txn updated, {bool following = false}) {
+  /// Returns why it was not changed, or null when it was.
+  String? update(Txn updated, {bool following = false}) {
     final old = byId(updated.id);
-    if (old == null) return;
+    if (old == null) return null;
+    final before = [..._items];
     final changed = <Txn>[];
     for (final e in _scope(old, following)) {
       final i = _items.indexWhere((x) => x.id == e.id);
@@ -1234,24 +1228,29 @@ class Store extends ChangeNotifier {
         isCard: updated.isCard,
       ));
     }
+    final problem = _undoIfGoalNegative(before);
+    if (problem != null) return problem;
     _saveTxns(changed);
     notifyListeners();
+    return null;
   }
 
-  void remove(Txn t, {bool following = false}) {
+  /// Returns why it was not removed, or null when it was.
+  String? remove(Txn t, {bool following = false}) {
+    final before = [..._items];
     final ids = _scope(t, following).map((e) => e.id).toSet();
     _items.removeWhere((e) => ids.contains(e.id));
-    _commit((b) {
-      for (final id in ids) {
-        b.delete(_col('transactions').doc('$id'));
-      }
-    });
+    final problem = _undoIfGoalNegative(before);
+    if (problem != null) return problem;
+    _commit((db, uid) => _txnRepo.deleteAll(db, uid, ids));
     if (month.isAfter(lastMonth)) month = lastMonth;
     notifyListeners();
+    return null;
   }
 
-  /// Copies a single entry to today.
-  void duplicate(Txn t) {
+  /// Copies a single entry to today. Returns why it was not copied, or null when it was.
+  String? duplicate(Txn t) {
+    final before = [..._items];
     final n = DateTime.now();
     final copy = Txn(
       _newId(),
@@ -1265,8 +1264,11 @@ class Store extends ChangeNotifier {
       subId: t.subId,
     );
     _items.add(copy);
+    final problem = _undoIfGoalNegative(before, adding: true);
+    if (problem != null) return problem;
     _saveTxns([copy]);
     notifyListeners();
+    return null;
   }
 }
 

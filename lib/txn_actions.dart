@@ -183,11 +183,31 @@ Future<void> showTxnActions(BuildContext context, Txn t) async {
       await showAddSheet(context, editing: t);
     case 'dup':
       HapticFeedback.mediumImpact();
-      Store.i.duplicate(t);
+      final problem = Store.i.duplicate(t);
+      if (problem != null) await _showProblem(context, problem);
     case 'del':
       await confirmDelete(context, t);
   }
 }
+
+Future<void> _showProblem(BuildContext context, String problem) => _sheet<void>(
+  context,
+  Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Text('Não foi possível', style: T.title.copyWith(fontSize: 20)),
+      const SizedBox(height: 6),
+      Text(problem, style: T.sub),
+      const SizedBox(height: 16),
+      _option(
+        context,
+        icon: Icons.check_rounded,
+        label: 'Entendi',
+        onTap: () => Navigator.of(context).pop(),
+      ),
+    ],
+  ),
+);
 
 Future<void> confirmDelete(BuildContext context, Txn t) async {
   final following = await askScope(context, t, 'Excluir');
@@ -226,6 +246,7 @@ Future<void> confirmDelete(BuildContext context, Txn t) async {
   );
   if (ok == true) {
     HapticFeedback.mediumImpact();
-    Store.i.remove(t, following: following);
+    final problem = Store.i.remove(t, following: following);
+    if (problem != null && context.mounted) await _showProblem(context, problem);
   }
 }

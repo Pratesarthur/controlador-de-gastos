@@ -150,7 +150,13 @@ class _CalendarSheetState extends State<_CalendarSheet> {
                             ),
                           ),
                         ),
-                        AnimatedSwitcher(
+                        // Positioned with no bottom: the weeks keep their full height while
+                        // the box is still growing or shrinking (otherwise they overflow).
+                        Positioned(
+                          top: 0,
+                          left: 0,
+                          right: 0,
+                          child: AnimatedSwitcher(
                           duration: Motion.fast,
                           transitionBuilder: (c, a) =>
                               FadeTransition(opacity: a, child: c),
@@ -176,6 +182,7 @@ class _CalendarSheetState extends State<_CalendarSheet> {
                                 ),
                             ],
                           ),
+                        ),
                         ),
                       ],
                     ),
@@ -233,11 +240,11 @@ class _CalendarSheetState extends State<_CalendarSheet> {
                     color: C.ink,
                     borderRadius: BorderRadius.circular(25),
                   ),
-                  child: const Center(
+                  child: Center(
                     child: Text(
                       'Confirmar',
                       style: TextStyle(
-                        color: Colors.white,
+                        color: C.onInk,
                         fontWeight: FontWeight.w600,
                       ),
                     ),

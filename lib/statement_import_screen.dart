@@ -671,7 +671,7 @@ class _StatementConfirmScreenState extends State<StatementConfirmScreen> {
     if (chosen.isEmpty || _srcId == null || _saved) return;
     HapticFeedback.mediumImpact();
 
-    _s.addBatch([
+    final problem = _s.addBatch([
       for (final item in chosen)
         (
           title: item.title,
@@ -684,6 +684,19 @@ class _StatementConfirmScreenState extends State<StatementConfirmScreen> {
           isCard: _isCard && item.kind == Kind.expense,
         ),
     ]);
+    if (problem != null) {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Não foi possível importar'),
+          content: Text(problem),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Entendi')),
+          ],
+        ),
+      );
+      return;
+    }
 
     setState(() => _saved = true);
     await Future.delayed(const Duration(milliseconds: 700));

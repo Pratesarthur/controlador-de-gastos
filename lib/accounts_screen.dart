@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'card_field.dart';
+import 'card_folder.dart';
+import 'save_button.dart';
 import 'store.dart';
 import 'theme.dart';
 import 'widgets.dart';
@@ -52,13 +55,22 @@ class AccountsScreen extends StatelessWidget {
                   if (mode != AccountsMode.accounts) ...[
                   _Header('Cartões de crédito', 'Novo cartão', () => _newCard(context)),
                   if (s.cards.isEmpty) Padding(padding: EdgeInsets.all(16), child: Text('Nenhum cartão cadastrado', style: T.sub)),
-                  for (final c in s.cards)
-                    _Row(
-                      icon: Icons.credit_card_rounded,
-                      title: c.name,
-                      sub: 'Fecha dia ${c.closingDay} · limite ${brl(c.limit, dec: 0)} · ciclo ${brl(s.cycleOf(c).spent)}',
-                      fav: c.id == s.favCardId,
-                      onFav: () => s.setFavoriteCard(c.id),
+                  for (final (i, c) in s.cards.indexed)
+                    Padding(
+                      key: ValueKey(c.id),
+                      padding: const EdgeInsets.only(top: 6, bottom: 18),
+                      child: Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 420),
+                          child: CardFolder(
+                            card: c,
+                            spent: s.cycleOf(c).spent,
+                            favorite: c.id == s.favCardId,
+                            color: _cardColors[i % _cardColors.length],
+                            onFavorite: () => s.setFavoriteCard(c.id),
+                          ),
+                        ),
+                      ),
                     ),
                   ],
                 ],
@@ -73,83 +85,175 @@ class AccountsScreen extends StatelessWidget {
         _Field('value', 'Saldo atual (R\$)'),
       ], (v) {
         final name = v['name']!.trim();
-        if (name.isEmpty) return false;
-        Store.i.addAccount(name, _num(v['value']!));
-        return true;
+        return name.isEmpty ? null : () => Store.i.addAccount(name, _num(v['value']!));
       });
 
-  void _newCard(BuildContext context) => _form(context, 'Novo cartão', [
-        _Field('name', 'Nome do cartão', text: true),
-        _Field('day', 'Dia do fechamento (1 a 28)', digits: true),
-        _Field('value', 'Limite (R\$)'),
-      ], (v) {
-        final name = v['name']!.trim();
-        final day = int.tryParse(v['day']!) ?? 0;
-        if (name.isEmpty || day < 1 || day > 28) return false;
-        Store.i.addCard(name, day, _num(v['value']!));
-        return true;
-      });
+  void _newCard(BuildContext context) => showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        backgroundColor: Colors.transparent,
+        builder: (_) => const _NewCard(),
+      );
 }
+
+const _cardColors = [Color(0xFF232326), Color(0xFF2557D6), Color(0xFF0F7A3D), Color(0xFF6D3FC8), Color(0xFFB8430F)];
 
 double _num(String s) => double.tryParse(s.trim().replaceAll('.', '').replaceAll(',', '.')) ?? 0;
 
 class _Field {
   final String key, label;
-  final bool text, digits;
-  const _Field(this.key, this.label, {this.text = false, this.digits = false});
+  final bool text;
+  const _Field(this.key, this.label, {this.text = false});
 }
 
-void _form(BuildContext context, String title, List<_Field> fields, bool Function(Map<String, String>) onSave) {
-  final ctrls = {for (final f in fields) f.key: TextEditingController()};
-  showModalBottomSheet<void>(
-    context: context,
-    isScrollControlled: true,
-    backgroundColor: Colors.transparent,
-    builder: (ctx) => Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
-      child: Container(
-        margin: const EdgeInsets.all(8),
-        padding: const EdgeInsets.all(18),
-        decoration: BoxDecoration(color: C.surface, borderRadius: BorderRadius.circular(30)),
-        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(title, style: T.title.copyWith(fontSize: 20)),
-          const SizedBox(height: 14),
-          for (final f in fields)
-            Container(
-              height: 46,
-              margin: const EdgeInsets.only(bottom: 10),
-              padding: const EdgeInsets.symmetric(horizontal: 14),
-              decoration: BoxDecoration(color: C.bg, borderRadius: BorderRadius.circular(13)),
-              child: TextField(
-                controller: ctrls[f.key],
-                keyboardType: f.text ? TextInputType.text : (f.digits ? TextInputType.number : const TextInputType.numberWithOptions(decimal: true)),
-                inputFormatters: f.digits ? [FilteringTextInputFormatter.digitsOnly] : null,
-                style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-                decoration: InputDecoration(
-                    border: InputBorder.none,
-                    hintText: f.label,
-                    hintStyle: TextStyle(color: C.faint, fontWeight: FontWeight.w400)),
-              ),
+/// [save] returns what saves the values, or null when they are not valid.
+void _form(
+  BuildContext context,
+  String title,
+  List<_Field> fields,
+  Future<bool> Function()? Function(Map<String, String>) save,
+) => showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => _Form(title, fields, save),
+    );
+
+class _Form extends StatefulWidget {
+  final String title;
+  final List<_Field> fields;
+  final Future<bool> Function()? Function(Map<String, String>) save;
+  const _Form(this.title, this.fields, this.save);
+  @override
+  State<_Form> createState() => _FormState();
+}
+
+class _FormState extends State<_Form> {
+  late final _ctrls = {for (final f in widget.fields) f.key: TextEditingController()};
+  bool _error = false;
+
+  @override
+  void dispose() {
+    for (final c in _ctrls.values) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  Future<bool> Function()? get _action => widget.save({for (final e in _ctrls.entries) e.key: e.value.text});
+
+  bool _validate() {
+    final ok = _action != null;
+    setState(() => _error = !ok);
+    return ok;
+  }
+
+  @override
+  Widget build(BuildContext context) => _Sheet(
+        title: widget.title,
+        children: [
+          for (final f in widget.fields) _FieldBox(f, _ctrls[f.key]!),
+          if (_error)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Text('Confira os campos acima', style: T.small.copyWith(color: C.accent, fontWeight: FontWeight.w600)),
             ),
           const SizedBox(height: 4),
-          Pressable(
-            onTap: () {
-              if (onSave({for (final e in ctrls.entries) e.key: e.value.text})) {
-                HapticFeedback.mediumImpact();
-                Navigator.of(ctx).pop();
-              }
-            },
-            child: Container(
-              height: 50,
-              width: double.infinity,
-              decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(25)),
-              child: Center(child: Text('Salvar', style: TextStyle(color: C.onInk, fontWeight: FontWeight.w600))),
+          SaveButton(
+            validate: _validate,
+            onSave: () async => await _action?.call() ?? false,
+            onDone: () => Navigator.of(context).pop(),
+          ),
+        ],
+      );
+}
+
+/// New card: name and limit, then the animated card field.
+class _NewCard extends StatefulWidget {
+  const _NewCard();
+  @override
+  State<_NewCard> createState() => _NewCardState();
+}
+
+class _NewCardState extends State<_NewCard> {
+  final _name = TextEditingController(), _limit = TextEditingController();
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _limit.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => _Sheet(
+        title: 'Novo cartão',
+        children: [
+          _FieldBox(const _Field('name', 'Nome do cartão', text: true), _name),
+          _FieldBox(const _Field('value', 'Limite (R\$)'), _limit),
+          ValueListenableBuilder(
+            valueListenable: _name,
+            builder: (context, name, _) => CardField(
+              formReady: name.text.trim().isNotEmpty,
+              onConfirm: (c) => Store.i.addCard(
+                _name.text.trim(),
+                c.closingDay,
+                _num(_limit.text),
+                brand: c.brand.name,
+                last4: c.last4,
+                expiry: c.expiry,
+              ),
+              onDone: () => Navigator.of(context).pop(),
             ),
           ),
-        ]),
-      ),
-    ),
-  );
+        ],
+      );
+}
+
+class _Sheet extends StatelessWidget {
+  final String title;
+  final List<Widget> children;
+  const _Sheet({required this.title, required this.children});
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+        child: Container(
+          margin: const EdgeInsets.all(8),
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(color: C.surface, borderRadius: BorderRadius.circular(30)),
+          child: SingleChildScrollView(
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Text(title, style: T.title.copyWith(fontSize: 20)),
+              const SizedBox(height: 14),
+              ...children,
+            ]),
+          ),
+        ),
+      );
+}
+
+class _FieldBox extends StatelessWidget {
+  final _Field field;
+  final TextEditingController controller;
+  const _FieldBox(this.field, this.controller);
+  @override
+  Widget build(BuildContext context) => Container(
+        height: 46,
+        margin: const EdgeInsets.only(bottom: 10),
+        padding: const EdgeInsets.symmetric(horizontal: 14),
+        decoration: BoxDecoration(color: C.bg, borderRadius: BorderRadius.circular(13)),
+        child: TextField(
+          controller: controller,
+          keyboardType: field.text ? TextInputType.text : const TextInputType.numberWithOptions(decimal: true),
+          style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: C.ink),
+          decoration: InputDecoration(
+              border: InputBorder.none,
+              hintText: field.label,
+              hintStyle: TextStyle(color: C.faint, fontWeight: FontWeight.w400)),
+        ),
+      );
 }
 
 class _Header extends StatelessWidget {

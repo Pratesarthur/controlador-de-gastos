@@ -35,7 +35,7 @@ class _GoalsTabState extends State<GoalsTab> {
                 AnimatedAmount(saved, format: brl, style: T.big.copyWith(fontSize: 30)),
                 const SizedBox(height: 2),
                 Text(
-                  'de ${brl(target, dec: 0)} em ${all.length} ${all.length == 1 ? 'meta' : 'metas'} · '
+                  'de ${brl(target)} em ${all.length} ${all.length == 1 ? 'meta' : 'metas'} · '
                   '${all.where((g) => !g.done).length} em andamento',
                   style: T.small,
                 ),
@@ -125,8 +125,8 @@ class _GoalCard extends StatelessWidget {
           Text.rich(
             TextSpan(
               children: [
-                TextSpan(text: brl(g.saved, dec: 0), style: T.body.copyWith(fontSize: 12.5)),
-                TextSpan(text: ' de ${brl(g.target, dec: 0)}', style: T.small),
+                TextSpan(text: brl(g.saved), style: T.body.copyWith(fontSize: 12.5)),
+                TextSpan(text: ' de ${brl(g.target)}', style: T.small),
               ],
             ),
           ),
@@ -136,7 +136,7 @@ class _GoalCard extends StatelessWidget {
             const SizedBox(height: 12),
             Row(
               children: [
-                Expanded(child: Text('Faltam ${brl(g.target - g.saved, dec: 0)}', style: T.small)),
+                Expanded(child: Text('Faltam ${brl(g.target - g.saved)}', style: T.small)),
                 Pressable(
                   onTap: () {
                     HapticFeedback.lightImpact();
