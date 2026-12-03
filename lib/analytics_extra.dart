@@ -241,7 +241,7 @@ class _HorizonChartState extends State<_HorizonChart> {
         Row(children: [
           Container(width: 8, height: 8, decoration: BoxDecoration(color: C.blue, borderRadius: BorderRadius.circular(2))),
           const SizedBox(width: 5),
-          Text('Parcelas · pico ${brl(top, dec: 0)}', style: T.small.copyWith(fontSize: 10.5)),
+          Text('Parcelas · pico ${brl(top)}', style: T.small.copyWith(fontSize: 10.5)),
         ]),
       ]);
     });
@@ -351,7 +351,7 @@ class _CategoriesTabState extends State<CategoriesTab> {
                               fit: BoxFit.scaleDown,
                               child: Column(mainAxisSize: MainAxisSize.min, children: [
                                 Text(sel == null ? 'Total' : rows[sel].$1, style: T.small, maxLines: 1),
-                                Text(brl(sel == null ? total : rows[sel].$4, dec: 0), style: T.big.copyWith(fontSize: 21)),
+                                Text(brl(sel == null ? total : rows[sel].$4), style: T.big.copyWith(fontSize: 21)),
                               ]),
                             ),
                           ),

@@ -43,6 +43,7 @@ class _AddSheetState extends State<AddSheet> {
   bool _isTotal = true;
   _View _view = _View.main;
   _Phase _phase = _Phase.idle;
+  String? _error;
   final _title = TextEditingController();
 
   @override
@@ -79,6 +80,7 @@ class _AddSheetState extends State<AddSheet> {
   void _key(String k) {
     HapticFeedback.lightImpact();
     setState(() {
+      _error = null;
       if (k == '⌫') {
         _cents ~/= 10;
       } else if (_cents * 10 + int.parse(k) <= _maxCents) {
@@ -105,14 +107,19 @@ class _AddSheetState extends State<AddSheet> {
 
   Future<void> _save() async {
     if (_cents == 0 || _src == null || _phase == _Phase.saved) return;
+    final chosen = categoryById(_cat);
+    if (chosen.dynamicSubs && chosen.subById(_sub) == null) {
+      return setState(() => _error = 'Escolha uma meta');
+    }
     final e = widget.editing;
+    final String? problem;
     if (e != null) {
       final following = await askScope(context, e, 'Alterar');
       if (following == null || !mounted) return;
       HapticFeedback.mediumImpact();
       final name = _title.text.trim();
       final cat = categoryById(_cat);
-      _s.update(
+      problem = _s.update(
         e.copyWith(
           title: name.isEmpty ? (cat.subById(_sub)?.name ?? cat.name) : name,
           categoryId: _cat,
@@ -127,7 +134,7 @@ class _AddSheetState extends State<AddSheet> {
       );
     } else {
       HapticFeedback.mediumImpact();
-      _s.add(
+      problem = _s.add(
         title: _title.text.trim(),
         categoryId: _cat,
         subId: _sub,
@@ -141,7 +148,14 @@ class _AddSheetState extends State<AddSheet> {
         recurring: _rec,
       );
     }
-    setState(() => _phase = _Phase.saved);
+    if (problem != null) {
+      HapticFeedback.heavyImpact();
+      return setState(() => _error = problem);
+    }
+    setState(() {
+      _error = null;
+      _phase = _Phase.saved;
+    });
     await Future.delayed(const Duration(milliseconds: 800));
     if (mounted) Navigator.of(context).pop();
   }
@@ -730,6 +744,15 @@ class _AddSheetState extends State<AddSheet> {
             ],
           ),
         const SizedBox(height: 8),
+        if (_error != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Text(
+              _error!,
+              textAlign: TextAlign.center,
+              style: T.small.copyWith(color: C.accent, fontWeight: FontWeight.w600),
+            ),
+          ),
         Pressable(
           onTap: _save,
           child: AnimatedContainer(

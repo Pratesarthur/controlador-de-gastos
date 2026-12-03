@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import 'accounts_screen.dart';
 import 'month_picker.dart';
+import 'statement_import_screen.dart';
 import 'store.dart';
 import 'txn_actions.dart';
 import 'theme.dart';
@@ -38,6 +39,16 @@ class HomeScreen extends StatelessWidget {
             child: Row(
               children: [
                 Expanded(child: Text('Últimas transações', style: T.body)),
+                GestureDetector(
+                  onTap: () => openStatementImport(context),
+                  child: Text(
+                    'Importar extrato ▸',
+                    style: T.small.copyWith(
+                      color: C.ink,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
               ],
             ),
           ),
@@ -156,10 +167,13 @@ class _Flow extends StatelessWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
-              AnimatedAmount(
-                value,
-                format: (v) => brl(v, dec: 0),
-                style: T.body.copyWith(fontSize: 13.5),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: AnimatedAmount(
+                  value,
+                  format: brl,
+                  style: T.body.copyWith(fontSize: 13.5),
+                ),
               ),
             ],
           ),
@@ -310,9 +324,15 @@ class _CategoryCardState extends State<_CategoryCard> {
                               style: T.small,
                             ),
                             const SizedBox(height: 2),
-                            Text(
-                              brl(sel == null ? total : cats[sel].$2, dec: 0),
-                              style: T.big.copyWith(fontSize: 22),
+                            SizedBox(
+                              width: _size * 0.6,
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  brl(sel == null ? total : cats[sel].$2),
+                                  style: T.big.copyWith(fontSize: 22),
+                                ),
+                              ),
                             ),
                             if (sel != null && total > 0)
                               Text(
@@ -387,7 +407,7 @@ class _CategoryCardState extends State<_CategoryCard> {
             children: [
               Expanded(
                 child: Text(
-                  'Orçamento · ${brl(s.budget, dec: 0)}',
+                  'Orçamento · ${brl(s.budget)}',
                   style: T.small,
                 ),
               ),
@@ -584,7 +604,7 @@ class _CardTile extends StatelessWidget {
             children: [
               Expanded(
                 child: Text(
-                  'Limite ${brl(card.limit, dec: 0)}',
+                  'Limite ${brl(card.limit)}',
                   style: T.small,
                 ),
               ),

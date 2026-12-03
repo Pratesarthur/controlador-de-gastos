@@ -20,6 +20,7 @@ ReferÃªncia Visual
 .impeccable
 DESING.md
 PRODUCT.md
+Entregar_Hoje
 
 .dart_tool/
 .idea/
@@ -28,7 +29,7 @@ build/
 local.properties
 .kotlin/
 lib_backup/
-Referência Visual/
+Referï¿½ncia Visual/
 /app/
 /build.gradle.kts
 /settings.gradle.kts
@@ -37,3 +38,8 @@ Referência Visual/
 /gradlew.bat
 /gradle.properties
 .flutter-plugins-dependencies
+
+# Old Firebase settings (no longer used, never commit)
+lib/firebase_options.dart
+android/app/google-services.json
+android/app/aquivos-para-compilar.zip

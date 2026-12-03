@@ -125,7 +125,10 @@ flutter analyze
 | Arquivo                                                                                  | O que faz                                                                 |
 | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
 | `lib/main.dart`                                                                          | Tema, navegação inferior e tela de entrada                                |
-| `lib/store.dart`                                                                         | Estado em memória: lançamentos, contas, cartões, metas, perfil e análises |
+| `lib/store.dart` | Estado do app e regras: lançamentos, contas, cartões, metas, perfil e análises |
+| `lib/data/app_database.dart` | Abre o banco SQLite e cria as tabelas |
+| `lib/data/repositories.dart` | Lê e grava cada tabela (classe-base `Repository` e suas filhas) |
+| `lib/data/auth_service.dart`, `password_hasher.dart` | Cadastro, login, sessão e proteção da senha |
 | `lib/categories.dart`                                                                    | Categorias e subcategorias                                                |
 | `lib/overview_screen.dart`                                                               | Início                                                                    |
 | `lib/add_sheet.dart`                                                                     | Adicionar/editar lançamento                                               |
@@ -134,11 +137,28 @@ flutter analyze
 | `lib/settings_screen.dart`, `accounts_screen.dart`                                       | Configurações, perfil, senha, contas e cartões                            |
 | `lib/theme.dart`, `lib/widgets.dart`                                                     | Cores (claro/escuro), tipografia e componentes                            |
 
+## Banco de dados (SQLite)
+
+O app usa **SQLite**, um banco que fica em um arquivo dentro do próprio celular (`infinance.db`). Não é preciso
+instalar nem configurar nada: o arquivo e as tabelas são criados na primeira vez que o app abre.
+
+| Tabela | O que guarda |
+| --- | --- |
+| `users` | Nome, e-mail, senha protegida (hash), foto, conta e cartão favoritos |
+| `session` | Quem está conectado neste aparelho |
+| `accounts` | Contas |
+| `cards` | Cartões de crédito |
+| `goals` | Metas de economia |
+| `transactions` | Lançamentos (cada parcela é uma linha) |
+
+Para ver os dados, rode o app em modo debug e abra, no Android Studio,
+_View ▸ Tool Windows ▸ App Inspection ▸ Database Inspector_.
+
 ## Observações
 
-- Os dados ficam **somente em memória**: ao fechar o app eles voltam ao exemplo inicial. O armazenamento local
-  (SQLite, Firebase etc.) ainda não foi implementado, e `Store` foi pensado para ser trocado por um repositório real.
-- A senha e o "sair da conta" são um bloqueio **local**; ainda não há login com servidor.
+- Os dados ficam **somente neste aparelho**: não há sincronização com outros celulares.
+- Não há recuperação de senha por e-mail. A senha pode ser trocada em Configurações.
+- O banco funciona no Android e no iOS. A versão web não é suportada.
 
 ## Finalidade do Projeto
 

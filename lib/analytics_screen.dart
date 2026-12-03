@@ -100,7 +100,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                   AnimatedAmount(saved, format: brl),
                   const SizedBox(height: 2),
                   Text(
-                    '${brl(inc, dec: 0)} recebidos · ${brl(exp, dec: 0)} gastos',
+                    '${brl(inc)} recebidos · ${brl(exp)} gastos',
                     style: T.small,
                   ),
                   const SizedBox(height: 16),
@@ -259,11 +259,9 @@ class _SummaryTiles extends StatelessWidget {
         children: [
           Text(label, style: T.small.copyWith(fontSize: 10.5)),
           const SizedBox(height: 4),
-          Text(
-            value,
-            style: T.body.copyWith(fontSize: 14),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(value, style: T.body.copyWith(fontSize: 14), maxLines: 1),
           ),
           Text(
             sub,
@@ -286,15 +284,15 @@ class _SummaryTiles extends StatelessWidget {
     final top = cats.isEmpty ? null : cats.first;
     return Row(
       children: [
-        _tile('Média por dia', brl(avg, dec: 0), 'em $days dias'),
+        _tile('Média por dia', brl(avg), 'em $days dias'),
         const SizedBox(width: 8),
         _tile(
           'Maior categoria',
           top?.$1.name ?? '—',
-          top == null ? 'sem gastos' : brl(top.$2, dec: 0),
+          top == null ? 'sem gastos' : brl(top.$2),
         ),
         const SizedBox(width: 8),
-        _tile('Parcelas futuras', brl(s.futureInstallments, dec: 0), 'a pagar'),
+        _tile('Parcelas futuras', brl(s.futureInstallments), 'a pagar'),
       ],
     );
   }
@@ -509,7 +507,7 @@ class _MonthlyBarsState extends State<_MonthlyBars> {
               : Align(
                   alignment: Alignment.centerLeft,
                   child: Text(
-                    '${monthShort[data[sel].$1.month - 1]}: +${brl(data[sel].$2, dec: 0)} · −${brl(data[sel].$3, dec: 0)}',
+                    '${monthShort[data[sel].$1.month - 1]}: +${brl(data[sel].$2)} · −${brl(data[sel].$3)}',
                     style: T.small.copyWith(
                       color: C.ink,
                       fontWeight: FontWeight.w600,
